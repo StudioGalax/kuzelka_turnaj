@@ -531,6 +531,13 @@ if is_admin:
                         if diff > 0:
                             skokani.append({"Hráč": p, "Tým": t, "diff": diff, "pct": pct})
                     
+                    # Bonus za vyrovnanost hodů mezi koly (stejná metrika jako v Statistiky/stats.py)
+                    # sigma = směrodatná odchylka kol převedených na 15hodový ekvivalent
+                    # (NE std_hod z karty "Nejvyrovnanější hody")
+                    sigma = float(np.std([x / limit_h * 15 for x in h]))
+                    bonus = max(0.0, (50.0 - sigma) / 20.0)
+                    hodnoceni = celkem + bonus
+
                     rows_j.append({
                         "Hráč": p,
                         "Tým": t,
@@ -539,6 +546,8 @@ if is_admin:
                         "3.": h[2] if len(h) > 2 else 0,
                         "4.": h[3] if len(h) > 3 else 0,
                         "Celkem": celkem,
+                        "Bonus": round(bonus, 2),
+                        "Hodnocení": round(hodnoceni, 2),
                         "Max": max_kolo,
                         "Ø/hod": f"{prum_hod:.2f}",
                         "Forma": forma_str
@@ -552,7 +561,12 @@ if is_admin:
                             "std_body": np.std(h)
                         })
             
-            df_vysledky = pd.DataFrame(rows_j).sort_values("Celkem", ascending=False).reset_index(drop=True)
+            # Řazení podle hodnocení (Celkem + bonus za vyrovnanost); mergesort pro deterministické pořadí při shodě
+            df_vysledky = pd.DataFrame(rows_j).sort_values(
+                ["Hodnocení", "Celkem", "Max", "Hráč"],
+                ascending=[False, False, False, True],
+                kind="mergesort"
+            ).reset_index(drop=True)
             df_vysledky.insert(0, "Pořadí", range(1, len(df_vysledky) + 1))
             
             team_totals = []
@@ -592,7 +606,8 @@ if is_admin:
                 nahoz_j = f"{max_r['Hráč']} ({max_r['Tým']})"
                 nahoz_d = f"{int(max_r['Max'])} b. v jednom kole"
                 vit_j = f"{df_vysledky.iloc[0]['Hráč']} ({df_vysledky.iloc[0]['Tým']})"
-                vit_b = f"{df_vysledky.iloc[0]['Celkem']} b."
+                # V detailu vítěze zobrazíme čistý součet + započítaný bonus za vyrovnanost
+                vit_b = f"{df_vysledky.iloc[0]['Celkem']} b. + {df_vysledky.iloc[0]['Bonus']:.2f} bonus"
             else:
                 nahoz_j, nahoz_d, vit_j, vit_b = "—", "", "—", ""
             

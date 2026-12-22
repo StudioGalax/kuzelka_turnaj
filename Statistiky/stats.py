@@ -749,30 +749,31 @@ def render_player_profile(df_final, df_raw):
         else:
             st.info("Žádná historie.")
 
-def render_vyrovnanost_a_skokani(df_raw, df_final):
+def render_vyrovnanost_a_skokani(df_raw, df_raw_sezona):
     st.markdown("## ⚖️ Vyrovnanost hodů & 🚀 Skokani ligy")
-    st.caption("Dlouhodobé vyhodnocení stability výkonů bez výkyvů a největších zlepšení napříč ligovými turnaji.")
+    st.caption("Stabilita a bonus za vyrovnanost se počítají z turnajů aktuálního ročníku; skokani a progres z celé historie.")
     
     # --- VÝPOČET VYROVNANOSTI HRÁČŮ ---
     vyrovnanost_rows = []
-    for hrac_jmeno, group in df_raw.groupby('Jméno'):
+    for hrac_jmeno, group in df_raw_sezona.groupby('Jméno'):
         vsechna_kola = [h for sublist in group['Surove_Body'] for h in sublist]
         pocet_kol = len(vsechna_kola)
         pocet_t = len(group)
         celkem_h = sum(len(row['Surove_Body']) * row['limit_hodu'] for _, row in group.iterrows())
         prumer_hod = group['Body'].sum() / celkem_h if celkem_h > 0 else 0
-        odchylka = np.std(vsechna_kola) if pocet_kol > 0 else 0
+        # Průměrná normalizovaná odchylka a průměr turnajových bonusů (shodné s tab1 / profilem)
+        odchylka = group['Sigma_Turnaj'].mean() if pocet_t > 0 else 0
         min_kolo = min(vsechna_kola) if vsechna_kola else 0
         max_kolo = max(vsechna_kola) if vsechna_kola else 0
-        bonus_st = max(0, (50 - odchylka) / 20)
+        bonus_st = group['Bonus_Turnaj'].mean() if pocet_t > 0 else 0
         liga_kat = "🏆 Master" if prumer_hod > 4.0 else "🥈 Challenge"
-        
+
         vyrovnanost_rows.append({
             "Hráč": hrac_jmeno,
             "Liga": liga_kat,
             "Průměr na hod": round(prumer_hod, 2),
             "Odchylka": round(odchylka, 2),
-            "Odchylka_str": f"±{round(odchylka, 2)} b.",
+            "Odchylka_str": f"±{round(odchylka, 2)} (15h ekv.)",
             "Rozpětí kol": f"{min_kolo} – {max_kolo} b.",
             "Rozdíl min/max": max_kolo - min_kolo,
             "Bonus stabilita": round(bonus_st, 2),
@@ -844,10 +845,10 @@ def render_vyrovnanost_a_skokani(df_raw, df_final):
     if not df_vyrovnanost.empty:
         nej_stab_hrac = df_vyrovnanost.sort_values(by=['Odchylka', 'Průměr na hod'], ascending=[True, False]).iloc[0]
         with col_st1:
-            st.metric("🎯 Král vyrovnanosti", nej_stab_hrac["Hráč"], f"σ = ±{nej_stab_hrac['Odchylka']} b. ({nej_stab_hrac['Liga']})")
+            st.metric("🎯 Král vyrovnanosti", nej_stab_hrac["Hráč"], f"σ = ±{nej_stab_hrac['Odchylka']} (15h ekv.) ({nej_stab_hrac['Liga']})")
         avg_odchylka = df_vyrovnanost['Odchylka'].mean()
         with col_st2:
-            st.metric("⚖️ Průměrná stabilita ligy", f"±{round(avg_odchylka, 2)} b.", f"{len(df_vyrovnanost)} hráčů")
+            st.metric("⚖️ Průměrná stabilita ligy", f"±{round(avg_odchylka, 2)} (15h ekv.)", f"{len(df_vyrovnanost)} hráčů")
     if not df_skoky.empty:
         nej_skok_zaznam = df_skoky.sort_values(by=['Skok_Pct', 'Skok'], ascending=[False, False]).iloc[0]
         with col_st3:
@@ -867,7 +868,7 @@ def render_vyrovnanost_a_skokani(df_raw, df_final):
     sub_tab1, sub_tab2 = st.tabs(["⚖️ Tabulka vyrovnanosti ligy", "🚀 Skokani ligy & Progres"])
     
     with sub_tab1:
-        st.info("💡 **Směrodatná odchylka (σ):** Měří stabilitu náhozů mezi jednotlivými koly. Čím je hodnota nižší, tím menší výkyvy hráč má a tím spolehlivější výkon podává bez výkyvů. Za vysokou vyrovnanost získává hráč bonus za stabilitu do ligové tabulky.")
+        st.info("💡 **Směrodatná odchylka (σ):** Měří stabilitu náhozů mezi koly v jednotlivých turnajích aktuálního ročníku (přepočteno na 15hodový ekvivalent, aby 10h a 15h formáty měly stejnou váhu). Čím je hodnota nižší, tím menší výkyvy hráč má a tím spolehlivější výkon podává. Za vyrovnanost každého turnaje získává bonus, který se do ligové tabulky započítává jako průměr turnajových bonusů.")
         
         c_f1, c_f2 = st.columns([1, 1])
         with c_f1:
@@ -1092,11 +1093,25 @@ if os.path.exists(DATA_FOLDER):
                 p_id = int(p_id)
                 p_name_current = id_to_name.get(p_id, p_name_orig)
 
+                # Nový férový vzorec: místo hrubého součtu se použije Ø/hod + bonus za vyrovnanost tohoto turnaje
+                p_hodu = len(hrac['Surove_Body']) * limit_hodu
+                prumer_hod_t = hrac['Body'] / p_hodu if p_hodu > 0 else 0
+                # sigma se přepočítává na 15hodový ekvivalent, aby 10h a 15h turnaje měly stejnou váhu
+                sigma_turnaj = float(np.std([k / limit_hodu * 15 for k in hrac['Surove_Body']]))
+                bonus_turnaj = max(0.0, (50.0 - sigma_turnaj) / 20.0)
+                ligove_body = 60.0 * (
+                    math.sqrt(len(turnaj_hraci)) * prumer_hod_t
+                    / (math.log(idx + 1 + 3, 2) / 2.0)
+                    + bonus_turnaj
+                )
+
                 all_stats.append({
                     **hrac, 
                     "Jméno": p_name_current,
                     "ID_Hrace": p_id,
-                    "Ligove_Body": vypocitat_pokerove_body(hrac['Body'], idx + 1, len(turnaj_hraci)), 
+                    "Ligove_Body": ligove_body,
+                    "Sigma_Turnaj": sigma_turnaj,
+                    "Bonus_Turnaj": bonus_turnaj, 
                     "Turnaj": file_name, 
                     "Datum_Sort": datum_sort, 
                     "Datum_Format": datum_format,
@@ -1107,78 +1122,103 @@ if os.path.exists(DATA_FOLDER):
 
 if all_stats:
     df_raw = pd.DataFrame(all_stats)
-    
-    def process_player(group):
-        p_name = group.iloc[-1]['Jméno']
+
+    # Aktuální ročník odvozený z data posledního odehraného turnaje
+    SEZONA = df_raw["Datum_Sort"].max()[:4]
+    df_raw_sezona = df_raw[df_raw["Datum_Sort"].str.startswith(SEZONA)].copy()
+    if df_raw_sezona.empty:
+        df_raw_sezona = df_raw.copy()
+
+    # Forma a poslední/předchozí odehraný turnaj z CELÉ historie (i přes hranici ročníku)
+    def process_forma(group):
         p_id = group.name
-        vsechny_hody = [h for sublist in group['Surove_Body'] for h in sublist]
-        celkem_hodů = sum(len(row['Surove_Body']) * row['limit_hodu'] for _, row in group.iterrows())
-        odchylka = np.std(vsechny_hody) if len(vsechny_hody) > 0 else 0
-        skokan = 0
         forma = '<span style="color:#6c757d;font-weight:bold;font-size:15px;">▬</span>'
         forma_pct = 0.0
         posl_turnaj = "-"
         pred_turnaj = "-"
-        
         if len(group) >= 2:
             s = group.sort_values('Datum_Sort')
             last_row = s.iloc[-1]
             prev_row = s.iloc[-2]
             posl_turnaj = last_row['Datum_Format']
             pred_turnaj = prev_row['Datum_Format']
-            
             last_hody = len(last_row['Surove_Body']) * last_row['limit_hodu']
             prev_hody = len(prev_row['Surove_Body']) * prev_row['limit_hodu']
-            
             last_avg = last_row['Body'] / last_hody if last_hody > 0 else 0
             prev_avg = prev_row['Body'] / prev_hody if prev_hody > 0 else 0
-            
             if prev_avg > 0:
-                rozdil_pct = ((last_avg - prev_avg) / prev_avg) * 100
-                forma_pct = rozdil_pct
-                skokan = max(0, rozdil_pct / 10)
-                if rozdil_pct >= 5.0:
+                forma_pct = ((last_avg - prev_avg) / prev_avg) * 100
+                if forma_pct >= 5.0:
                     forma = '<span style="color:#28a745;font-weight:bold;font-size:16px;">▲</span>'
-                elif rozdil_pct <= -5.0:
+                elif forma_pct <= -5.0:
                     forma = '<span style="color:#dc3545;font-weight:bold;font-size:16px;">▼</span>'
                 else:
                     forma = '<span style="color:#6c757d;font-weight:bold;font-size:15px;">▬</span>'
             else:
                 forma = '<span style="color:#28a745;font-weight:bold;font-size:16px;">▲</span>' if last_avg > 0 else '<span style="color:#6c757d;font-weight:bold;font-size:15px;">▬</span>'
-                skokan = 0
         elif len(group) == 1:
             posl_turnaj = group.iloc[0]['Datum_Format']
-        
-        # Průměr na turnaj, aby čísla nerostla do nekonečna
-        bonus_stabilita = max(0, (50 - odchylka) / 20)
-        prumerne_liga_body = (group['Ligove_Body'].sum() + bonus_stabilita + skokan) / len(group)
-        prumer_na_hod = group['Body'].sum() / celkem_hodů if celkem_hodů > 0 else 0
-        rows_10 = group[group['limit_hodu'] == 10]
-        rows_15 = group[group['limit_hodu'] == 15]
-        max_kolo_10 = max((max(row['Surove_Body']) for _, row in rows_10.iterrows() if len(row['Surove_Body']) > 0), default=0)
-        max_kolo_15 = max((max(row['Surove_Body']) for _, row in rows_15.iterrows() if len(row['Surove_Body']) > 0), default=0)
-        max_kolo = max((max(row['Surove_Body']) for _, row in group.iterrows() if len(row['Surove_Body']) > 0), default=0)
-        
         return pd.Series({
-            "Jméno": p_name,
-            "ID_Hrace": p_id,
-            "Liga Body": prumerne_liga_body, 
-            "Průměr na hod": prumer_na_hod,
             "Forma": forma,
             "Forma_Pct": forma_pct,
-            "Pocet_Turnaju": len(group),
-            "Celkem_Hodu": celkem_hodů,
-            "Max_Kolo": max_kolo,
-            "Max_Kolo_10": max_kolo_10,
-            "Max_Kolo_15": max_kolo_15,
-            "Celkem_Bodu": group['Body'].sum(),
-            "Odchylka": odchylka,
-            "Bonus_Stabilita": bonus_stabilita,
             "Posledni_Turnaj": posl_turnaj,
             "Predchozi_Turnaj": pred_turnaj
         })
 
-    df_final = df_raw.groupby('ID_Hrace').apply(process_player, include_groups=False).reset_index(drop=True)
+    df_forma = df_raw.groupby('ID_Hrace').apply(process_forma, include_groups=False).reset_index()
+
+    # Osobní maxima kol z CELÉ historie (profil hráče a porovnání)
+    def process_max_kola(group):
+        vse = [h for sublist in group['Surove_Body'] for h in sublist]
+        vse_10 = [h for _, row in group[group['limit_hodu'] == 10].iterrows() for h in row['Surove_Body']]
+        vse_15 = [h for _, row in group[group['limit_hodu'] == 15].iterrows() for h in row['Surove_Body']]
+        return pd.Series({
+            "Max_Kolo": max(vse) if vse else 0,
+            "Max_Kolo_10": max(vse_10) if vse_10 else 0,
+            "Max_Kolo_15": max(vse_15) if vse_15 else 0
+        })
+
+    df_max_kola = df_raw.groupby('ID_Hrace').apply(process_max_kola, include_groups=False).reset_index()
+
+    def process_player(group):
+        p_name = group.iloc[-1]['Jméno']
+        p_id = group.name
+        celkem_hodů = sum(len(row['Surove_Body']) * row['limit_hodu'] for _, row in group.iterrows())
+        # Průměr turnajových bonusů a odchylek za turnaje sezóny
+        bonus_stabilita = group['Bonus_Turnaj'].mean() if len(group) > 0 else 0.0
+        odchylka = group['Sigma_Turnaj'].mean() if len(group) > 0 else 0.0
+        prumerne_liga_body = group['Ligove_Body'].mean()
+        prumer_na_hod = group['Body'].sum() / celkem_hodů if celkem_hodů > 0 else 0
+
+        return pd.Series({
+            "Jméno": p_name,
+            "ID_Hrace": p_id,
+            "Liga Body": prumerne_liga_body,
+            "Průměr na hod": prumer_na_hod,
+            "Pocet_Turnaju": len(group),
+            "Celkem_Hodu": celkem_hodů,
+            "Celkem_Bodu": group['Body'].sum(),
+            "Odchylka": odchylka,
+            "Bonus_Stabilita": bonus_stabilita
+        })
+
+    df_final = df_raw_sezona.groupby('ID_Hrace').apply(process_player, include_groups=False).reset_index(drop=True)
+    # Forma, poslední a předchozí odehraný turnaj z celé historie (přes hranici ročníku)
+    df_final = df_final.merge(
+        df_forma[['ID_Hrace', 'Forma', 'Forma_Pct', 'Posledni_Turnaj', 'Predchozi_Turnaj']],
+        on='ID_Hrace', how='left'
+    )
+    # Osobní rekordy kol z celé historie
+    df_final = df_final.merge(
+        df_max_kola[['ID_Hrace', 'Max_Kolo', 'Max_Kolo_10', 'Max_Kolo_15']],
+        on='ID_Hrace', how='left'
+    )
+    df_final['Forma'] = df_final['Forma'].fillna('<span style="color:#6c757d;font-weight:bold;font-size:15px;">▬</span>')
+    df_final['Forma_Pct'] = df_final['Forma_Pct'].fillna(0.0)
+    df_final['Posledni_Turnaj'] = df_final['Posledni_Turnaj'].fillna('-')
+    df_final['Predchozi_Turnaj'] = df_final['Predchozi_Turnaj'].fillna('-')
+    # Skokan se přičítá JEDNOU po průměru ligových bodů (ne dělený počtem turnajů)
+    df_final['Liga Body'] = df_final['Liga Body'] + df_final['Forma_Pct'].clip(lower=0) / 10.0
     df_final['Liga_Rank'] = df_final['Liga Body'].rank(method='min', ascending=False).astype(int)
     df_final['Liga'] = np.where(df_final['Průměr na hod'] > 4.0, "🏆 Master Liga", "🥈 Challenge Liga")
 
@@ -1232,7 +1272,7 @@ if all_stats:
             display_table(df_final[df_final['Průměr na hod'] <= PRUH_LIGY], 'Liga Body', ['Jméno', 'Liga Body', 'Ø/hod', 'Forma'])
 
     with tab2:
-        render_top3_liga(df_raw, df_final)
+        render_top3_liga(df_raw_sezona, df_final)
 
     with tab3:
         c1, _ = st.columns(2)
@@ -1427,8 +1467,28 @@ if all_stats:
                 if not df_turnaj_tymy.empty:
                     display_tournament_table(df_turnaj_tymy)
 
+        # Ročníková uzávěrka – jen čtení zamražených souborů (žádný přepočet)
+        rocniky_dir = os.path.join(DATA_FOLDER, "rocniky")
+        if os.path.exists(rocniky_dir):
+            roc_files = sorted([f for f in os.listdir(rocniky_dir) if f.endswith(".json")])
+            if roc_files:
+                with st.expander("🏛️ Ročníková uzávěrka", expanded=False):
+                    st.caption("Zamražené výsledky uzavřených ročníků – pouze ke čtení, bez přepočtu.")
+                    vybrany_roc = st.selectbox(
+                        "📅 Vyberte ročník:",
+                        options=roc_files,
+                        format_func=lambda f: f.replace(".json", ""),
+                        key="vyber_rocnik"
+                    )
+                    try:
+                        with open(os.path.join(rocniky_dir, vybrany_roc), 'r', encoding='utf-8') as f:
+                            df_roc = pd.DataFrame(json.load(f))
+                        st.dataframe(df_roc, hide_index=True, use_container_width=True)
+                    except Exception as e:
+                        st.warning(f"Soubor ročníku se nepodařilo načíst: {e}")
+
     with tab7:
-        render_vyrovnanost_a_skokani(df_raw, df_final)
+        render_vyrovnanost_a_skokani(df_raw, df_raw_sezona)
 
     with tab8:
         st.markdown("## 📖 Pravidla ligy, bodování a výpočet statistik")
@@ -1449,11 +1509,14 @@ if all_stats:
             st.markdown("---")
             st.markdown("### ⭐ 2. Výpočet Ligových bodů (Turnajový ranking)")
             st.markdown("""
-            Ligové body neodráží pouze umístění na bedně, ale zohledňují **sílu konkurence** i **celkový bodový výkon** pomocí vyváženého rankingového vzorce:
-            $$\\text{Body z turnaje} = \\sqrt{N} \\times \\frac{\\text{Nahrané body}}{\\log_2(\\text{Umístění} + 3) / 2.0}$$
+            Ligové body neodráží pouze umístění na bedně, ale zohledňují **sílu konkurence** i **Ø/hod v daném turnaji** pomocí vyváženého rankingového vzorce:
+            $$\\text{Body z turnaje} = \\sqrt{N} \\times \\frac{\\varnothing/\\text{hod}}{\\log_2(\\text{Umístění} + 3) / 2.0} + \\text{bonus za vyrovnanost toho turnaje}$$
             * $N$ = celkový počet hráčů na daném turnaji *(větší turnaj = větší zisk bodů)*.
             * $\\text{Umístění}$ = pořadí hráče na turnaji *(1. místo má dělitel 1.0, 2. místo 1.16, 3. místo 1.29 atd. pro plynulý a férový pokles)*.
-            * **Průměrování na turnaj:** Pro dlouhodobou ligovou tabulku se ligové body dělí počtem odehraných turnajů. Hráči tak nerostou body do nekonečna pouhou účastí, ale rozhoduje **stabilní kvalita výkonů**.
+            * $\\varnothing/\\text{hod}$ = průměr bodů na hod v daném turnaji *(místo hrubého součtu bodů, aby 10hodové a 15hodové turnaje měly stejnou váhu)*.
+            * Bonus za vyrovnanost toho turnaje se přičítá za každý turnaj zvlášť (viz bod 5).
+            * **Konstanta:** Výsledek je pro čitelnost vynásobený konstantou (řádově stovky jako dříve). Je stejná pro všechny hráče, takže **pořadí neovlivní**.
+            * **Průměrování na turnaj:** Pro ligovou tabulku aktuálního ročníku se ligové body průměrují přes odehrané turnaje. Hráči tak nerostou body do nekonečna pouhou účastí, ale rozhoduje **stabilní kvalita výkonů**.
             """)
 
             st.markdown("---")
@@ -1466,18 +1529,20 @@ if all_stats:
             st.markdown("---")
             st.markdown("### 🏅 4. Žebříček „Top 3 Liga“")
             st.markdown("""
-            * **Motivace pravidelných hráčů:** Do celkového pořadí v *Top 3 Lize* se každému hráči započítávají **3 jeho nejlepší výsledky** (nejvyšší ligové body) ze všech odehraných turnajů.
+            * **Motivace pravidelných hráčů:** Do celkového pořadí v *Top 3 Lize* se každému hráči započítávají **3 jeho nejlepší výsledky** (nejvyšší ligové body) z turnajů aktuálního ročníku.
             * **Pravidlo pro menší počet účastí:** Hráčům s 1 nebo 2 účastmi se započítává prostý součet bodů z turnajů, které skutečně odehráli (bez jakýchkoliv umělých trestných bodů).
             * **Proč Top 3?** Systém motivuje k pravidelné účasti a dává možnost vymazat nepovedený turnaj, zatímco efektivně řeší problém jednorázových návštěvníků s náhodně vysokým průměrem.
             """)
 
         with c_p2:
+
             st.markdown("### ⚖️ 5. Bonus za stabilitu a vyrovnanost hodů")
             st.markdown("""
             Kuželky jsou o přesnosti a stabilitě bez výkyvů.
-            * **Směrodatná odchylka ($\\sigma$):** Měří rozptyl bodů mezi jednotlivými náhozy/koly. Čím menší výkyvy hráč má, tím je jeho výkon spolehlivější.
-            * **Ligový bonus:** Do celkového hodnocení hráče se přičítá stabilizační bonus:
-            $$\\text{Bonus za stabilitu} = \\max\\left(0, \\frac{50 - \\sigma}{20}\\right)$$
+            * **Směrodatná odchylka ($\\sigma$):** Měří rozptyl bodů mezi jednotlivými koly. Aby 10hodové a 15hodové turnaje měly stejnou váhu, přepočítává se $\\sigma$ na **15hodový ekvivalent** ($k / \\text{limit} \\times 15$).
+            * **Ligový bonus:** Stabilizační bonus se počítá **za každý turnaj zvlášť**:
+            $$\\text{Bonus turnaje} = \\max\\left(0, \\frac{50 - \\sigma_{\\text{turnaj}}}{20}\\right)$$
+            Do celkového hodnocení hráče pak vstupuje jako **průměr turnajových bonusů** za aktuální ročník.
             * **🎯 Nejvyrovnanější hody turnaje:** Titul a kartu v *Historii turnajů* získává hráč s nejnižší odchylkou průměru na hod mezi jednotlivými koly turnaje.
             """)
 
@@ -1490,6 +1555,7 @@ if all_stats:
             Hodnocení podle procent dává férovou šanci i méně zkušeným hráčům, kteří na sobě zapracovali a udělali největší výkonnostní skok.  
             Hráč za tento skok navíc získává přímý bonus do ligových bodů: $\\text{Bonus} = \\max(0, \\text{Zlepšení } \\% / 10)$.  
             *(U prvního turnaje v historii nebo u nováčka se zobrazuje pomlčka, protože chybí srovnávací data).*
+            * **Skokan a forma se počítají oproti poslední odehrané hře i napříč hranicí ročníku** (např. prosinec 2026 → první turnaj 2027), aby forma nikdy „nezamrzla“ na začátku roku.
             * **📈 Ukazatel formy (v profilu a tabulce):**
               * <span style="color:#28a745;font-weight:bold;">▲ Rostoucí forma:</span> Zlepšení průměru na hod o **+5.0 % a více**.
               * <span style="color:#dc3545;font-weight:bold;">▼ Klesající forma:</span> Pokles průměru na hod o **-5.0 % a více**.
@@ -1500,6 +1566,15 @@ if all_stats:
             st.markdown("### 👑 7. Top rekordy (10 a 15 hodů)")
             st.markdown("""
             V síni slávy *Top rekordy* evidujeme historicky nejvyšší náhozy v jednom kole zvlášť pro formát **10 hodů** a zvlášť pro **15 hodů**.
+            """)
+
+            st.markdown("---")
+            st.markdown("### 🗓️ 8. Ročníky a uzávěrky")
+            st.markdown("""
+            * **Žebříčky aktuálního ročníku:** *Ligová tabulka*, *Top 3 Liga*, *Průměr na hod* i rozdělení **Master/Challenge** platí pro aktuální ročník, který se odvozuje z data posledního odehraného turnaje.
+            * **Napříč celou historií** probíhá: 🚀 Skokan, 📈 Forma, graf progresu, 👑 Top rekordy a 📜 Historie turnajů.
+            * **Uzavřené ročníky** jsou k nahlédnutí v **🏛️ Ročníková uzávěrka** v záložce *Historie turnajů* (zamražené pamětní desky).
+            * **Nikdo není trestán za neúčast** – započítávají se pouze turnaje, které hráč skutečně odehrál.
             """)
 
     # Patička (Footer)
